@@ -8,6 +8,10 @@ node_modules/
 # Build folders
 dist/
 build/
+artifacts/
+cache/
+blockchain/artifacts/
+blockchain/cache/
 
 # Logs
 *.log

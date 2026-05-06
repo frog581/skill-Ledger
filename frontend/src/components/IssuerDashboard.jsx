@@ -1,19 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { ethers } from 'ethers';
 import SkillCard from './SkillCard';
-
-const CONTRACT_ADDRESS = "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0";
-const CONTRACT_ABI = [
-  "function issueSkill(address to, string memory uri) external returns (uint256)",
-  "event Locked(uint256 tokenId)",
-  "function tokenURI(uint256 tokenId) external view returns (string)",
-  "function ownerOf(uint256 tokenId) external view returns (address)"
-];
+import { CONTRACT_ADDRESS, SEPOLIA_RPC_URL, SKILL_SBT_ABI, ensureContractConfigured, ensureRpcConfigured, ensureSepoliaWalletNetwork } from '../config/blockchain';
+import { decodeMetadata, encodeMetadata } from '../utils/metadata';
 
 const IssuerDashboard = () => {
   const [activeTab, setActiveTab] = useState('mint'); // 'mint' or 'history'
   
   const [account, setAccount] = useState(null);
+  const [issuerAccountName, setIssuerAccountName] = useState('');
   const [isConnecting, setIsConnecting] = useState(false);
 
   const [formData, setFormData] = useState({
@@ -30,11 +25,28 @@ const IssuerDashboard = () => {
   const [issuedHistory, setIssuedHistory] = useState([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
 
+  const getMintErrorMessage = (error) => {
+    const message = error?.shortMessage || error?.reason || error?.message || '';
+    const nestedMessage = error?.error?.message || error?.info?.error?.message || '';
+    const fullMessage = `${message} ${nestedMessage}`.toLowerCase();
+
+    if (fullMessage.includes('too many errors') || fullMessage.includes('rate') || fullMessage.includes('eth_blocknumber')) {
+      return 'MetaMask Sepolia RPC is failing or rate-limited. Update the Sepolia RPC URL inside MetaMask to your Alchemy endpoint, then retry.';
+    }
+
+    if (fullMessage.includes('user rejected')) {
+      return 'Transaction was rejected in MetaMask.';
+    }
+
+    return error.reason || error.shortMessage || error.message || 'Failed to mint token. Are you the authorized issuer?';
+  };
+
   const connectWallet = async () => {
     setStatus({ type: '', message: '' });
     if (window.ethereum) {
       try {
         setIsConnecting(true);
+        await ensureSepoliaWalletNetwork();
         const provider = new ethers.BrowserProvider(window.ethereum);
         const accounts = await provider.send("eth_requestAccounts", []);
         setAccount(accounts[0]);
@@ -69,23 +81,24 @@ const IssuerDashboard = () => {
 
     try {
       setIsMinting(true);
+      ensureContractConfigured();
+      await ensureSepoliaWalletNetwork();
       
       const provider = new ethers.BrowserProvider(window.ethereum);
       const signer = await provider.getSigner();
-      const contract = new ethers.Contract(CONTRACT_ADDRESS, CONTRACT_ABI, signer);
+      const contract = new ethers.Contract(CONTRACT_ADDRESS, SKILL_SBT_ABI, signer);
 
       const metadata = {
         name: formData.skillName,
         description: formData.description,
         issuer: formData.issuerName,
+        issuerWallet: account,
         icon: formData.icon,
         dateIssued: new Date().toISOString(),
         verified: true
       };
       
-      const metadataString = JSON.stringify(metadata);
-      const encodedMetadata = btoa(unescape(encodeURIComponent(metadataString)));
-      const tokenUri = `data:application/json;base64,${encodedMetadata}`;
+      const tokenUri = encodeMetadata(metadata);
 
       setStatus({ type: 'info', message: 'Prompting MetaMask for approval...' });
       const tx = await contract.issueSkill(formData.recipientAddress, tokenUri);
@@ -94,19 +107,21 @@ const IssuerDashboard = () => {
       await tx.wait();
       
       setStatus({ type: 'success', message: 'Soulbound Token successfully minted!' });
+      setIssuerAccountName(formData.issuerName);
+      localStorage.setItem(`issuerName:${account.toLowerCase()}`, formData.issuerName);
       
       setFormData({
         recipientAddress: '',
         skillName: '',
         description: '',
-        issuerName: '',
+        issuerName: formData.issuerName,
         icon: '✨'
       });
     } catch (error) {
       console.error(error);
       setStatus({ 
         type: 'error', 
-        message: error.reason || error.message || 'Failed to mint token. Are you the authorized deployer?' 
+        message: getMintErrorMessage(error)
       });
     } finally {
       setIsMinting(false);
@@ -117,9 +132,10 @@ const IssuerDashboard = () => {
     try {
       setIsLoadingHistory(true);
       
-      const rpcUrl = window.location.origin + "/rpc";
-      const provider = new ethers.JsonRpcProvider(rpcUrl);
-      const contract = new ethers.Contract(CONTRACT_ADDRESS, CONTRACT_ABI, provider);
+      ensureContractConfigured();
+      ensureRpcConfigured();
+      const provider = new ethers.JsonRpcProvider(SEPOLIA_RPC_URL);
+      const contract = new ethers.Contract(CONTRACT_ADDRESS, SKILL_SBT_ABI, provider);
       
       const filter = contract.filters.Locked();
       const events = await contract.queryFilter(filter);
@@ -130,9 +146,7 @@ const IssuerDashboard = () => {
         const uri = await contract.tokenURI(tokenId);
         const owner = await contract.ownerOf(tokenId);
         
-        const base64Data = uri.split(',')[1];
-        const jsonString = decodeURIComponent(escape(atob(base64Data)));
-        const metadata = JSON.parse(jsonString);
+        const metadata = decodeMetadata(uri);
         
         skills.unshift({
           tokenId: tokenId.toString(),
@@ -155,6 +169,21 @@ const IssuerDashboard = () => {
       fetchIssuedHistory();
     }
   }, [activeTab, account]);
+
+  useEffect(() => {
+    if (!account) {
+      setIssuerAccountName('');
+      return;
+    }
+
+    const savedName = localStorage.getItem(`issuerName:${account.toLowerCase()}`) || '';
+    setIssuerAccountName(savedName);
+    if (savedName) {
+      setFormData((current) => current.issuerName ? current : { ...current, issuerName: savedName });
+    }
+  }, [account]);
+
+  const displayedIssuerName = formData.issuerName.trim() || issuerAccountName;
 
   return (
     <div className="min-h-screen bg-neutral-950 text-white p-4 sm:p-8 md:p-12 pt-32 sm:pt-40 font-sans selection:bg-purple-500/30">
@@ -179,6 +208,9 @@ const IssuerDashboard = () => {
             <div className="flex items-center gap-4">
               <div className="flex flex-col items-start sm:items-end p-3 sm:p-4 bg-white/5 border border-white/10 rounded-2xl backdrop-blur-sm">
                 <span className="text-xs text-neutral-400 uppercase tracking-wider font-semibold">Issuer</span>
+                <span className="mt-1 text-sm font-semibold text-purple-100">
+                  {displayedIssuerName || 'Name not set'}
+                </span>
                 <div className="flex items-center gap-3 mt-1">
                   <div className="w-2 h-2 rounded-full bg-purple-500 animate-pulse"></div>
                   <span className="font-mono text-sm">
@@ -335,7 +367,10 @@ const IssuerDashboard = () => {
                   <div key={index} className="relative">
                     <SkillCard skill={skill} />
                     <div className="absolute top-4 left-4 bg-black/60 backdrop-blur-md px-3 py-1 rounded-full border border-white/10 text-xs font-mono text-purple-300 z-20 shadow-lg">
-                      Issued to: {skill.owner.substring(0, 6)}...{skill.owner.substring(skill.owner.length - 4)}
+                      #{skill.tokenId} to {skill.owner.substring(0, 6)}...{skill.owner.substring(skill.owner.length - 4)}
+                    </div>
+                    <div className="absolute top-14 left-4 bg-black/60 backdrop-blur-md px-3 py-1 rounded-full border border-white/10 text-xs text-purple-100 z-20 shadow-lg">
+                      Issuer: {skill.issuer || 'Unknown'}
                     </div>
                   </div>
                 ))}
