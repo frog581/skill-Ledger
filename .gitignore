@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Environment Variables (IMPORTANT: keep your API keys secret)
+.env
+.env.local
+
+# Build folders
+dist/
+build/
+
+# Logs
+*.log
+npm-debug.log*
+
+# IDE/Editor configs
+.vscode/
+.idea/
+
+# OS-specific files
+.DS_Store
+Thumbs.db
